@@ -220,9 +220,105 @@ export default function App() {
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanMode, setScanMode] = useState<'food' | 'plant'>('food');
-  const [apiStatus, setApiStatus] = useState<{ checked: boolean; configured: boolean }>({ checked: false, configured: true });
+  const [apiStatus, setApiStatus] = useState<{
+    checked: boolean;
+    configured: boolean;
+    connected: boolean;
+    verifying: boolean;
+    error: string | null;
+    model?: string;
+    latencyMs?: number;
+  }>({
+    checked: false,
+    configured: true,
+    connected: false,
+    verifying: false,
+    error: null,
+  });
   const [expandedKnowledgeId, setExpandedKnowledgeId] = useState<number | null>(null);
   const isAnalyzingRef = useRef<boolean>(false);
+
+  // Safely parse JSON from backend /api/* responses (handles proxy HTML error pages cleanly)
+  const parseApiJson = async (res: Response): Promise<Record<string, any>> => {
+    const contentType = res.headers.get('content-type') || '';
+    const rawText = await res.text();
+    if (!contentType.includes('application/json')) {
+      if (!res.ok) {
+        throw new Error(`Server returned HTTP ${res.status}. Please check the backend connection and try again.`);
+      }
+      throw new Error('Unexpected non-JSON response from server. Please verify the backend service is running.');
+    }
+    try {
+      return rawText ? JSON.parse(rawText) : {};
+    } catch {
+      throw new Error('Could not parse the server response. Please try again.');
+    }
+  };
+
+  const checkApiHealth = async (verify = false, retries = 1) => {
+    setApiStatus(prev => ({
+      ...prev,
+      verifying: true,
+      error: verify ? null : prev.error,
+    }));
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), verify ? 18000 : 10000);
+
+    try {
+      const res = await fetch(`/api/health${verify ? '?verify=true' : ''}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const data = await parseApiJson(res);
+      const configured = Boolean(data?.apiConfigured);
+      const connected = Boolean(data?.aiConnected);
+      const errorMsg =
+        typeof data?.error === 'string' && data.error.trim()
+          ? data.error.trim()
+          : !configured
+          ? 'Server AI configuration is missing. Please configure GEMINI_API_KEY on the server.'
+          : verify && !connected
+          ? 'Could not reach the live Gemini AI service right now. Please retry.'
+          : null;
+
+      setApiStatus({
+        checked: true,
+        configured,
+        connected,
+        verifying: false,
+        error: errorMsg,
+        model: typeof data?.model === 'string' ? data.model : undefined,
+        latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : undefined,
+      });
+    } catch (err: unknown) {
+      if (!verify && retries > 0) {
+        window.clearTimeout(timer);
+        window.setTimeout(() => {
+          void checkApiHealth(false, retries - 1);
+        }, 1500);
+        return;
+      }
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      const message = isAbort
+        ? 'Connection check timed out. Please retry.'
+        : err instanceof Error
+        ? err.message
+        : 'Unable to reach the backend AI server.';
+      setApiStatus(prev => ({
+        ...prev,
+        checked: true,
+        configured: verify ? prev.configured : false,
+        connected: false,
+        verifying: false,
+        error: message,
+      }));
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
 
   // Dynamic Analysis Translation Cache & Active Report Tracking
   const translationCacheRef = useRef<Record<string, CompletePlantAnalysis>>({});
@@ -255,26 +351,19 @@ export default function App() {
         language: targetLang
       })
     });
-    const data = await res.json();
+    const data = await parseApiJson(res);
     if (!res.ok) {
       throw new Error(data.error || 'Translation request failed');
     }
     if (sourcePayload.imageUrl && !data.imageUrl) {
       data.imageUrl = sourcePayload.imageUrl;
     }
-    translationCacheRef.current[cacheId] = data;
-    return data;
+    translationCacheRef.current[cacheId] = data as CompletePlantAnalysis;
+    return data as CompletePlantAnalysis;
   };
 
   useEffect(() => {
-    fetch('/api/health')
-      .then(res => res.json())
-      .then(data => {
-        setApiStatus({ checked: true, configured: Boolean(data?.apiConfigured) });
-      })
-      .catch(() => {
-        setApiStatus({ checked: true, configured: false });
-      });
+    void checkApiHealth(false, 1);
   }, []);
 
   // Re-translate active report automatically whenever user switches language
@@ -727,11 +816,17 @@ export default function App() {
   // Analyze General Plant / Produce Image API
   const analyzeFoodImage = async (imageBase64: string, mimeType: string, hint?: string) => {
     if (isAnalyzingRef.current) return;
+    if (!imageBase64 || imageBase64.length < 64) {
+      setScanError('Please upload or capture a clear plant, fruit, or vegetable photo first.');
+      return;
+    }
     isAnalyzingRef.current = true;
     setIsAnalyzing(true);
     setScanError(null);
     setScanMode('food');
     const requestLang = selectedLang;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 95000);
 
     try {
       const res = await fetch('/api/analyze-plant', {
@@ -743,17 +838,37 @@ export default function App() {
           language: requestLang,
           plantHint: hint,
           mode: 'general'
-        })
+        }),
+        signal: controller.signal,
       });
 
-      const data = await res.json();
+      const data = await parseApiJson(res);
       if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || data?.code === 'API_KEY_MISSING') {
+          setApiStatus(prev => ({
+            ...prev,
+            checked: true,
+            configured: res.status === 503 && data?.code === 'API_KEY_MISSING' ? false : prev.configured,
+            connected: false,
+            verifying: false,
+            error: data?.error || t.apiNotConfiguredWarning,
+          }));
+        }
         throw new Error(data.error || t.serviceBusyError);
       }
 
+      setApiStatus(prev => ({
+        ...prev,
+        checked: true,
+        configured: true,
+        connected: true,
+        verifying: false,
+        error: null,
+      }));
+
       data.imageUrl = imageBase64;
       const scanId = `scan_${Date.now()}`;
-      openReportWithTranslation(scanId, 'food', requestLang, data, imageBase64);
+      openReportWithTranslation(scanId, 'food', requestLang, data as CompletePlantAnalysis, imageBase64);
 
       const resolvedName =
         data.identification?.commonName ||
@@ -762,8 +877,8 @@ export default function App() {
         t.plantScanner;
       const resolvedScore =
         data.healthPercentages?.overallHealthScore ??
-        data.scores?.freshnessScore ??
-        85;
+        data.scores?.freshnessScore;
+      const resolvedSummary = data.healthPercentages?.assessmentSummary || '';
 
       const newHistoryItem = {
         id: Date.now().toString(),
@@ -772,7 +887,7 @@ export default function App() {
         lang: requestLang,
         type: 'food' as const,
         imageUrl: imageBase64,
-        analysis: data
+        analysis: data as CompletePlantAnalysis
       };
       if (userSettings.autoSaveHistory) {
         setScanHistory(prev => [newHistoryItem, ...prev]);
@@ -781,13 +896,25 @@ export default function App() {
       setHasUserChatted(true);
       setChatMessages(prev => [
         ...prev,
-        { role: 'model', content: `${resolvedName} — ${t.overallHealth}: ${resolvedScore}%. ${data.plantInformation?.summary || ''}` }
+        {
+          role: 'model',
+          content:
+            typeof resolvedScore === 'number'
+              ? `${resolvedName} — ${t.overallHealth}: ${resolvedScore}%. ${resolvedSummary}`.trim()
+              : `${resolvedName}. ${resolvedSummary}`.trim(),
+        }
       ]);
     } catch (err: unknown) {
       console.error('Plant analysis error:', err);
-      const message = err instanceof Error ? err.message : '';
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      const message = isAbort
+        ? 'The analysis request timed out. Please check your connection and retry.'
+        : err instanceof Error
+        ? err.message
+        : '';
       setScanError(message || t.serviceBusyError);
     } finally {
+      window.clearTimeout(timer);
       isAnalyzingRef.current = false;
       setIsAnalyzing(false);
     }
@@ -796,11 +923,17 @@ export default function App() {
   // Analyze Plant Disease Image API
   const analyzePlantImage = async (imageBase64: string, mimeType: string) => {
     if (isAnalyzingRef.current) return;
+    if (!imageBase64 || imageBase64.length < 64) {
+      setScanError('Please upload or capture a clear plant or leaf photo first.');
+      return;
+    }
     isAnalyzingRef.current = true;
     setIsAnalyzing(true);
     setScanError(null);
     setScanMode('plant');
     const requestLang = selectedLang;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 95000);
 
     try {
       const res = await fetch('/api/analyze-plant', {
@@ -811,17 +944,37 @@ export default function App() {
           mimeType,
           language: requestLang,
           mode: 'disease'
-        })
+        }),
+        signal: controller.signal,
       });
 
-      const data = await res.json();
+      const data = await parseApiJson(res);
       if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || data?.code === 'API_KEY_MISSING') {
+          setApiStatus(prev => ({
+            ...prev,
+            checked: true,
+            configured: res.status === 503 && data?.code === 'API_KEY_MISSING' ? false : prev.configured,
+            connected: false,
+            verifying: false,
+            error: data?.error || t.apiNotConfiguredWarning,
+          }));
+        }
         throw new Error(data.error || t.serviceBusyError);
       }
 
+      setApiStatus(prev => ({
+        ...prev,
+        checked: true,
+        configured: true,
+        connected: true,
+        verifying: false,
+        error: null,
+      }));
+
       data.imageUrl = imageBase64;
       const scanId = `scan_${Date.now()}`;
-      openReportWithTranslation(scanId, 'plant', requestLang, data, imageBase64);
+      openReportWithTranslation(scanId, 'plant', requestLang, data as CompletePlantAnalysis, imageBase64);
 
       const resolvedPlantName =
         data.identification?.commonName ||
@@ -833,8 +986,7 @@ export default function App() {
         t.overallHealthyBadge;
       const resolvedConfidence =
         data.healthPercentages?.aiConfidencePercentage ??
-        data.diseaseAnalysis?.confidencePercentage ??
-        90;
+        data.diseaseAnalysis?.confidencePercentage;
 
       const newHistoryItem = {
         id: Date.now().toString(),
@@ -843,7 +995,7 @@ export default function App() {
         lang: requestLang,
         type: 'plant' as const,
         imageUrl: imageBase64,
-        analysis: data
+        analysis: data as CompletePlantAnalysis
       };
       if (userSettings.autoSaveHistory) {
         setScanHistory(prev => [newHistoryItem, ...prev]);
@@ -852,13 +1004,25 @@ export default function App() {
       setHasUserChatted(true);
       setChatMessages(prev => [
         ...prev,
-        { role: 'model', content: `${resolvedPlantName} — ${resolvedCondition} (${t.aiConfidence}: ${resolvedConfidence}%).` }
+        {
+          role: 'model',
+          content:
+            typeof resolvedConfidence === 'number'
+              ? `${resolvedPlantName} — ${resolvedCondition} (${t.aiConfidence}: ${resolvedConfidence}%).`
+              : `${resolvedPlantName} — ${resolvedCondition}.`,
+        }
       ]);
     } catch (err: unknown) {
       console.error('Plant disease analysis error:', err);
-      const message = err instanceof Error ? err.message : '';
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      const message = isAbort
+        ? 'The analysis request timed out. Please check your connection and retry.'
+        : err instanceof Error
+        ? err.message
+        : '';
       setScanError(message || t.serviceBusyError);
     } finally {
+      window.clearTimeout(timer);
       isAnalyzingRef.current = false;
       setIsAnalyzing(false);
     }
@@ -916,7 +1080,7 @@ export default function App() {
         })
       });
 
-      const data = await res.json();
+      const data = await parseApiJson(res);
       if (!res.ok) throw new Error(data.error || t.failedToGetReply);
 
       setChatMessages(prev => [...prev, { role: 'model', content: data.reply }]);
@@ -1237,7 +1401,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => triggerScanNow('food')}
-                            disabled={apiStatus.checked && !apiStatus.configured}
+                            disabled={apiStatus.checked && !apiStatus.configured && !apiStatus.verifying}
                             className="px-6 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-50 text-slate-950 text-xs font-extrabold shadow-lg shadow-emerald-500/30 transition flex items-center space-x-2"
                           >
                             <Sparkles className="w-4 h-4" />
@@ -1322,10 +1486,21 @@ export default function App() {
                       </label>
                     </div>
 
-                    {apiStatus.checked && !apiStatus.configured && (
-                      <div className="bg-amber-950/50 border border-amber-500/40 text-amber-200 p-4 rounded-2xl text-xs flex items-center space-x-2">
-                        <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
-                        <span>{t.apiNotConfiguredWarning}</span>
+                    {apiStatus.checked && (!apiStatus.configured || apiStatus.error) && (
+                      <div className="bg-amber-950/50 border border-amber-500/40 text-amber-200 p-4 rounded-2xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center space-x-2">
+                          <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
+                          <span>{apiStatus.error || t.apiNotConfiguredWarning}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void checkApiHealth(true)}
+                          disabled={apiStatus.verifying}
+                          className="px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 text-amber-100 font-bold border border-amber-400/40 transition inline-flex items-center justify-center gap-1.5 shrink-0"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${apiStatus.verifying ? 'animate-spin' : ''}`} />
+                          <span>{apiStatus.verifying ? 'Checking...' : 'Retry Connection'}</span>
+                        </button>
                       </div>
                     )}
 
@@ -1461,7 +1636,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => triggerScanNow('plant')}
-                        disabled={apiStatus.checked && !apiStatus.configured}
+                        disabled={apiStatus.checked && !apiStatus.configured && !apiStatus.verifying}
                         className="px-6 py-2.5 rounded-2xl bg-gradient-to-r from-teal-500 to-emerald-400 hover:from-teal-400 hover:to-emerald-300 disabled:opacity-50 text-slate-950 text-xs font-extrabold shadow-lg shadow-teal-500/30 transition flex items-center space-x-2"
                       >
                         <Bug className="w-4 h-4" />
@@ -1500,10 +1675,21 @@ export default function App() {
                   </div>
                 )}
 
-                {apiStatus.checked && !apiStatus.configured && (
-                  <div className="bg-amber-950/50 border border-amber-500/40 text-amber-200 p-4 rounded-2xl text-xs flex items-center space-x-2">
-                    <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
-                    <span>{t.apiNotConfiguredWarning}</span>
+                {apiStatus.checked && (!apiStatus.configured || apiStatus.error) && (
+                  <div className="bg-amber-950/50 border border-amber-500/40 text-amber-200 p-4 rounded-2xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center space-x-2">
+                      <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
+                      <span>{apiStatus.error || t.apiNotConfiguredWarning}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void checkApiHealth(true)}
+                      disabled={apiStatus.verifying}
+                      className="px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 text-amber-100 font-bold border border-amber-400/40 transition inline-flex items-center justify-center gap-1.5 shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${apiStatus.verifying ? 'animate-spin' : ''}`} />
+                      <span>{apiStatus.verifying ? 'Checking...' : 'Retry Connection'}</span>
+                    </button>
                   </div>
                 )}
 
@@ -1851,6 +2037,12 @@ export default function App() {
               historyCount={scanHistory.length}
               gardenCount={savedGarden.length}
               apiConfigured={apiStatus.configured}
+              apiConnected={apiStatus.connected}
+              apiVerifying={apiStatus.verifying}
+              apiError={apiStatus.error}
+              apiLatencyMs={apiStatus.latencyMs}
+              apiModel={apiStatus.model}
+              onVerifyApi={() => void checkApiHealth(true)}
               onClearHistory={() => {
                 setScanHistory([]);
                 showToast('Scan history cleared.');
@@ -1899,19 +2091,45 @@ export default function App() {
                 <span className="text-xs text-slate-400 uppercase font-bold block">Plant Library Items</span>
                 <span className="text-3xl font-extrabold text-cyan-400">{SAMPLE_ITEMS.length}</span>
               </div>
-              <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 space-y-2 shadow-xl">
+              <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 space-y-3 shadow-xl">
                 <span className="text-xs text-slate-400 uppercase font-bold block">{t.systemStatusLabel}</span>
-                {apiStatus.configured ? (
-                  <span className="text-lg font-bold text-emerald-400 flex items-center space-x-2">
-                    <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse" />
-                    <span>{t.systemOnlineValue}</span>
+                {apiStatus.verifying ? (
+                  <span className="text-sm font-bold text-cyan-300 flex items-center space-x-2">
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Verifying live AI...</span>
+                  </span>
+                ) : apiStatus.connected ? (
+                  <div className="space-y-1">
+                    <span className="text-base font-bold text-emerald-400 flex items-center space-x-2">
+                      <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>Verified Connected</span>
+                    </span>
+                    {typeof apiStatus.latencyMs === 'number' && (
+                      <span className="text-[11px] text-slate-400 block">
+                        {apiStatus.model ? `${apiStatus.model} • ` : ''}{apiStatus.latencyMs} ms
+                      </span>
+                    )}
+                  </div>
+                ) : apiStatus.configured && !apiStatus.error ? (
+                  <span className="text-base font-bold text-teal-300 flex items-center space-x-2">
+                    <span className="w-3 h-3 rounded-full bg-teal-400" />
+                    <span>Server Ready</span>
                   </span>
                 ) : (
-                  <span className="text-sm font-bold text-amber-400 flex items-center space-x-2">
-                    <span className="w-3 h-3 rounded-full bg-amber-400" />
-                    <span>{t.apiNotConfiguredWarning}</span>
+                  <span className="text-xs font-bold text-amber-400 flex items-start space-x-2">
+                    <span className="w-2.5 h-2.5 mt-1 rounded-full bg-amber-400 shrink-0" />
+                    <span>{apiStatus.error || t.apiNotConfiguredWarning}</span>
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => void checkApiHealth(true)}
+                  disabled={apiStatus.verifying}
+                  className="mt-1 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[11px] font-bold text-slate-200 border border-slate-700 transition inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3 h-3 text-emerald-400 ${apiStatus.verifying ? 'animate-spin' : ''}`} />
+                  <span>Verify Live AI</span>
+                </button>
               </div>
             </div>
 

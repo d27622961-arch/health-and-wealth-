@@ -59,7 +59,7 @@ export const en: TranslationDictionary = {
   stepSymptoms: "Detecting Symptoms...",
   stepResults: "Preparing Results...",
 
-  apiNotConfiguredWarning: "AI engine connection requires server configuration before live scanning can run. Sample reports remain available.",
+  apiNotConfiguredWarning: "Unable to connect to the live AI engine right now. Please check server configuration and retry.",
   cameraPermissionError: "Could not access camera. Please check camera permissions or upload an image instead.",
   unsupportedFormatError: "Unsupported file format. Please upload JPG, JPEG, PNG, or WEBP.",
   fileTooLargeError: "File size exceeds 15MB limit. Please upload a smaller image.",

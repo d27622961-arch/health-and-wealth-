@@ -1,28 +1,71 @@
-import express from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 
 dotenv.config();
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 
-const PORT = 3000;
-const REQUEST_TIMEOUT_MS = 45000;
-
-const apiKey = process.env.GEMINI_API_KEY;
-const ai = new GoogleGenAI({
-  apiKey: apiKey || '',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+// Return clean JSON errors for malformed JSON or oversized image payloads instead of HTML pages
+app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  const anyErr = err as { status?: number; statusCode?: number; type?: string } | undefined;
+  if (anyErr?.type === 'entity.too.large' || anyErr?.status === 413 || anyErr?.statusCode === 413) {
+    res.status(413).json({ error: 'Uploaded image is too large. Please upload an image under 15MB.' });
+    return;
+  }
+  if (anyErr?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    res.status(400).json({ error: 'Invalid JSON request payload.' });
+    return;
+  }
+  next(err);
 });
+
+const PORT = Number(process.env.PORT) || 3000;
+const REQUEST_TIMEOUT_MS = 30000;
+const VERIFY_TIMEOUT_MS = 12000;
+const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_MODEL = 'gemini-4-hydrogen';
+
+function getGeminiApiKey(): string | null {
+  const raw = process.env.GEMINI_API_KEY?.trim();
+  if (!raw || /^MY_GEMINI_API_KEY$/i.test(raw) || raw.length < 10) {
+    return null;
+  }
+  return raw;
+}
+
+let cachedKey: string | null = null;
+let cachedAi: GoogleGenAI | null = null;
+
+function getAiClient(): GoogleGenAI {
+  const key = getGeminiApiKey();
+  if (!key) {
+    throw new HttpError(503, 'AI engine connection requires GEMINI_API_KEY to be configured on the server.', 'API_KEY_MISSING');
+  }
+  if (!cachedAi || cachedKey !== key) {
+    cachedKey = key;
+    cachedAi = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAi;
+}
 
 class HttpError extends Error {
   statusCode: number;
-  constructor(statusCode: number, message: string) {
+  code?: string;
+  constructor(statusCode: number, message: string, code?: string) {
     super(message);
     this.statusCode = statusCode;
+    this.code = code;
   }
 }
 
@@ -80,7 +123,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 // Controlled exponential backoff retry wrapper for Gemini AI calls
 async function callGeminiWithRetry(fn: (modelName: string) => Promise<string | undefined>, maxRetries = 3): Promise<string> {
-  const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+  const modelsToTry = [PRIMARY_MODEL, FALLBACK_MODEL];
   let lastError: unknown;
   let lastStatus = 500;
 
@@ -169,29 +212,137 @@ function extractAndValidateJson(responseText: string) {
   return parsed;
 }
 
-// API Health Check
-app.get('/api/health', (_req, res) => {
-  res.json({
-    status: 'ok',
-    apiConfigured: Boolean(apiKey),
-    model: 'gemini-3.5-flash-lite',
-    fallbackModel: 'gemini-4-hydrogen',
-    timestamp: new Date().toISOString(),
-  });
+// API Health Check (supports ?verify=true for live end-to-end Gemini ping)
+async function handleHealthCheck(req: Request, res: Response, forceVerify = false) {
+  const key = getGeminiApiKey();
+  const shouldVerify = forceVerify || req.query.verify === 'true' || req.query.verify === '1';
+
+  if (!key) {
+    res.status(shouldVerify ? 503 : 200).json({
+      status: 'unconfigured',
+      apiConfigured: false,
+      aiConnected: false,
+      verified: false,
+      model: PRIMARY_MODEL,
+      fallbackModel: FALLBACK_MODEL,
+      error: 'GEMINI_API_KEY is not configured on the server.',
+      timestamp: new Date().toISOString(),
+    });
+    return;
+  }
+
+  if (!shouldVerify) {
+    res.json({
+      status: 'ok',
+      apiConfigured: true,
+      model: PRIMARY_MODEL,
+      fallbackModel: FALLBACK_MODEL,
+      timestamp: new Date().toISOString(),
+    });
+    return;
+  }
+
+  const start = Date.now();
+  try {
+    const client = getAiClient();
+    let connectedModel = PRIMARY_MODEL;
+    let outputText = '';
+    try {
+      const interaction = await withTimeout(
+        client.interactions.create({
+          model: PRIMARY_MODEL,
+          input: 'Reply with OK',
+          store: false,
+        }),
+        VERIFY_TIMEOUT_MS
+      );
+      outputText = (interaction.output_text || '').trim();
+    } catch (primaryErr) {
+      const primaryStatus = extractHttpStatus(primaryErr);
+      if (primaryStatus === 400 || primaryStatus === 401 || primaryStatus === 403) {
+        throw primaryErr;
+      }
+      connectedModel = FALLBACK_MODEL;
+      const interaction = await withTimeout(
+        client.interactions.create({
+          model: FALLBACK_MODEL,
+          input: 'Reply with OK',
+          store: false,
+        }),
+        VERIFY_TIMEOUT_MS
+      );
+      outputText = (interaction.output_text || '').trim();
+    }
+
+    if (!outputText) {
+      throw new HttpError(502, 'AI engine returned an empty verification response.');
+    }
+
+    res.json({
+      status: 'ok',
+      apiConfigured: true,
+      aiConnected: true,
+      verified: true,
+      model: connectedModel,
+      fallbackModel: FALLBACK_MODEL,
+      latencyMs: Date.now() - start,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: unknown) {
+    const status = err instanceof HttpError ? err.statusCode : extractHttpStatus(err);
+    const errorMessage = err instanceof HttpError ? err.message : formatSafeClientError(status);
+    res.status(status >= 400 && status < 600 ? status : 503).json({
+      status: 'error',
+      apiConfigured: status !== 401 && status !== 403,
+      aiConnected: false,
+      verified: false,
+      model: PRIMARY_MODEL,
+      fallbackModel: FALLBACK_MODEL,
+      latencyMs: Date.now() - start,
+      error: errorMessage,
+      timestamp: new Date().toISOString(),
+    });
+  }
+}
+
+app.get('/api/health', (req, res) => {
+  void handleHealthCheck(req, res, false);
+});
+
+app.post('/api/health/verify', (req, res) => {
+  void handleHealthCheck(req, res, true);
 });
 
 // Master Plant Doctor Analysis Function
-async function analyzePlantDoctorCore(imageBase64: string, mimeType: string, language = 'English', hint?: string) {
-  if (!apiKey) {
-    throw new HttpError(500, 'AI service is not configured on the server.');
+async function analyzePlantDoctorCore(
+  imageBase64: string,
+  mimeType: string,
+  language = 'English',
+  hint?: string,
+  mode = 'general'
+) {
+  const client = getAiClient();
+
+  if (!imageBase64 || typeof imageBase64 !== 'string' || imageBase64.trim().length < 64) {
+    throw new HttpError(400, 'Please upload or capture a valid fruit, vegetable, or plant image (JPG, PNG, or WEBP) before scanning.');
   }
 
-  if ((!imageBase64 || typeof imageBase64 !== 'string' || imageBase64.trim().length < 32) && !hint) {
-    throw new HttpError(400, 'Please provide a valid plant image (JPG, PNG, or WEBP) before scanning.');
+  const { mimeType: parsedMime, base64Data } = parseMimeAndData(imageBase64, mimeType);
+  if (!/^image\/(jpeg|png|webp)$/i.test(parsedMime)) {
+    throw new HttpError(400, 'Unsupported image format. Please upload a JPG, PNG, or WEBP image.');
   }
+  if (!base64Data || base64Data.length < 64) {
+    throw new HttpError(400, 'Image data appears empty or corrupted. Please try uploading another image.');
+  }
+
+  const modeFocus =
+    mode === 'disease'
+      ? 'Primary focus: Detailed plant pathology, leaf/stem/fruit disease detection, pest damage, nutrient deficiencies, severity estimate, spread mechanism, and safe organic/cultural treatments.'
+      : 'Primary focus: Accurate fruit, vegetable, herb, or plant identification, freshness/ripeness & visual health assessment, visible blemishes/diseases, and verified USDA per-100g nutritional information for edible produce.';
 
   const prompt = `You are a world-renowned Senior Plant Pathologist, Master Horticulturist, and Agricultural Botanist serving as the PLANT SCANNER AI Master Plant Doctor.
-Thoroughly inspect the provided image of a plant, flower, leaf, fruit, vegetable, agricultural crop, tree, indoor plant, or ornamental plant (or user reference hint: "${hint || 'none'}").
+Thoroughly inspect the provided image of a plant, flower, leaf, fruit, vegetable, agricultural crop, tree, indoor plant, or ornamental plant (optional context hint: "${hint || 'none'}").
+${modeFocus}
 
 You MUST provide an exhaustive, authoritative, scientifically honest diagnostic report in the requested language: "${language}".
 Translate EVERY SINGLE description, label value, summary, warning, care step, disease symptom, spread mechanism, treatment, schedule task, growth stage, and culinary note fully into "${language}".
@@ -399,22 +550,23 @@ Return a strictly valid JSON object matching this exact schema:
 
 CRITICAL: Keep descriptions concise (1-2 sentences per field, 2-4 array items) and return ONLY strictly valid raw JSON with no markdown wrappers.`;
 
-  const inputParts: any[] = [];
-  if (imageBase64) {
-    const { mimeType: parsedMime, base64Data } = parseMimeAndData(imageBase64, mimeType);
-    inputParts.push({
+  const inputParts: Array<
+    | { type: 'image'; mime_type: string; data: string }
+    | { type: 'text'; text: string }
+  > = [
+    {
       type: 'image',
       mime_type: parsedMime,
       data: base64Data,
-    });
-  }
-  inputParts.push({
-    type: 'text',
-    text: prompt,
-  });
+    },
+    {
+      type: 'text',
+      text: prompt,
+    },
+  ];
 
   const responseText = await callGeminiWithRetry(async (modelName) => {
-    const interaction = await ai.interactions.create({
+    const interaction = await client.interactions.create({
       model: modelName,
       input: inputParts,
       response_format: {
@@ -519,28 +671,30 @@ CRITICAL: Keep descriptions concise (1-2 sentences per field, 2-4 array items) a
 // 1. Primary Unified Plant & Produce Analysis Endpoint
 app.post('/api/analyze-plant', async (req, res) => {
   try {
-    const { imageBase64 = '', mimeType = 'image/jpeg', language = 'English', hint, plantHint, foodHint } = req.body || {};
-    const result = await analyzePlantDoctorCore(imageBase64, mimeType, language, hint || plantHint || foodHint);
+    const { imageBase64 = '', mimeType = 'image/jpeg', language = 'English', hint, plantHint, foodHint, mode = 'general' } = req.body || {};
+    const result = await analyzePlantDoctorCore(imageBase64, mimeType, language, hint || plantHint || foodHint, mode);
     res.json(result);
   } catch (error: unknown) {
     const status = error instanceof HttpError ? error.statusCode : extractHttpStatus(error);
     const message = error instanceof HttpError ? error.message : formatSafeClientError(status);
+    const code = error instanceof HttpError ? error.code : undefined;
     console.error(`Error in /api/analyze-plant (${status}):`, message);
-    res.status(status).json({ error: message });
+    res.status(status).json(code ? { error: message, code } : { error: message });
   }
 });
 
 // Alias /api/analyze & backward-compatible /api/analyze-food route
 app.post(['/api/analyze', '/api/analyze-food'], async (req, res) => {
   try {
-    const { imageBase64 = '', mimeType = 'image/jpeg', language = 'English', hint, plantHint, foodHint } = req.body || {};
-    const result = await analyzePlantDoctorCore(imageBase64, mimeType, language, hint || plantHint || foodHint);
+    const { imageBase64 = '', mimeType = 'image/jpeg', language = 'English', hint, plantHint, foodHint, mode = 'general' } = req.body || {};
+    const result = await analyzePlantDoctorCore(imageBase64, mimeType, language, hint || plantHint || foodHint, mode);
     res.json(result);
   } catch (error: unknown) {
     const status = error instanceof HttpError ? error.statusCode : extractHttpStatus(error);
     const message = error instanceof HttpError ? error.message : formatSafeClientError(status);
+    const code = error instanceof HttpError ? error.code : undefined;
     console.error(`Error in /api/analyze (${status}):`, message);
-    res.status(status).json({ error: message });
+    res.status(status).json(code ? { error: message, code } : { error: message });
   }
 });
 
@@ -549,9 +703,7 @@ app.post('/api/chat', async (req, res) => {
   try {
     const { messages, foodContext, plantContext, language = 'English' } = req.body || {};
 
-    if (!apiKey) {
-      throw new HttpError(500, 'AI service is not configured on the server.');
-    }
+    const client = getAiClient();
     if (!Array.isArray(messages) || messages.length === 0) {
       throw new HttpError(400, 'Please enter a valid question for the Plant AI Assistant.');
     }
@@ -570,7 +722,7 @@ Answer accurately, safely, and practically in "${language}". If a plant's edibil
     const userLatest = messages[messages.length - 1]?.content || '';
 
     const responseText = await callGeminiWithRetry(async (modelName) => {
-      const interaction = await ai.interactions.create({
+      const interaction = await client.interactions.create({
         model: modelName,
         system_instruction: systemInstruction,
         input: `Previous conversation:\n${chatHistory}\n\nPlease answer the user's latest inquiry:\n${userLatest}`,
@@ -595,9 +747,7 @@ app.post('/api/translate-analysis', async (req, res) => {
     if (!analysis || typeof analysis !== 'object') {
       throw new HttpError(400, 'Analysis payload is required.');
     }
-    if (!apiKey) {
-      throw new HttpError(500, 'AI service is not configured on the server.');
-    }
+    const client = getAiClient();
 
     const { imageUrl, ...payloadWithoutImage } = analysis;
     const prompt = `Translate EVERY human-readable string value inside the following Plant Doctor JSON object into natural, accurate, native "${language}".
@@ -611,7 +761,7 @@ JSON TO TRANSLATE:
 ${JSON.stringify(payloadWithoutImage)}`;
 
     const responseText = await callGeminiWithRetry(async (modelName) => {
-      const interaction = await ai.interactions.create({
+      const interaction = await client.interactions.create({
         model: modelName,
         input: prompt,
         response_format: {
@@ -635,6 +785,11 @@ ${JSON.stringify(payloadWithoutImage)}`;
   }
 });
 
+// Explicit JSON 404 for unknown API routes so frontend never receives HTML for /api/* errors
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -650,7 +805,8 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PLANT SCANNER AI running on http://localhost:${PORT}`);
+    const keyReady = Boolean(getGeminiApiKey());
+    console.log(`PLANT SCANNER AI running on http://localhost:${PORT} (AI key configured: ${keyReady})`);
   });
 }
 

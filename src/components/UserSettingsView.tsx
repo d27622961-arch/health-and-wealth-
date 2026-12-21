@@ -33,6 +33,12 @@ interface UserSettingsViewProps {
   historyCount: number;
   gardenCount: number;
   apiConfigured: boolean;
+  apiConnected?: boolean;
+  apiVerifying?: boolean;
+  apiError?: string | null;
+  apiLatencyMs?: number;
+  apiModel?: string;
+  onVerifyApi?: () => void;
   onClearHistory: () => void;
   onClearGarden: () => void;
   onResetSettings: () => void;
@@ -55,6 +61,12 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   historyCount,
   gardenCount,
   apiConfigured,
+  apiConnected = false,
+  apiVerifying = false,
+  apiError = null,
+  apiLatencyMs,
+  apiModel,
+  onVerifyApi,
   onClearHistory,
   onClearGarden,
   onResetSettings,
@@ -264,11 +276,15 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
           </h3>
           <button
             type="button"
-            onClick={runDiagnostics}
-            className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 border border-slate-700 transition inline-flex items-center gap-1.5"
+            onClick={() => {
+              void runDiagnostics();
+              onVerifyApi?.();
+            }}
+            disabled={apiVerifying}
+            className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs font-bold text-slate-200 border border-slate-700 transition inline-flex items-center gap-1.5"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Re-check</span>
+            <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${apiVerifying ? 'animate-spin' : ''}`} />
+            <span>{apiVerifying ? 'Checking...' : 'Re-check'}</span>
           </button>
         </div>
 
@@ -314,17 +330,42 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
 
           <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 space-y-1.5">
             <span className="text-slate-400 font-bold uppercase block">AI Vision Backend</span>
-            <div className="flex items-center gap-1.5 font-bold">
-              {apiConfigured ? (
+            <div className="flex flex-col gap-1 font-bold">
+              {apiVerifying ? (
+                <div className="flex items-center gap-1.5 text-cyan-300">
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Checking...</span>
+                </div>
+              ) : apiConnected ? (
                 <>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span className="text-emerald-300">Connected</span>
+                  <div className="flex items-center gap-1.5 text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Connected &amp; Verified</span>
+                  </div>
+                  {(apiModel || typeof apiLatencyMs === 'number') && (
+                    <span className="text-[11px] font-medium text-slate-400">
+                      {apiModel ? `${apiModel}` : ''}{apiModel && typeof apiLatencyMs === 'number' ? ' • ' : ''}{typeof apiLatencyMs === 'number' ? `${apiLatencyMs} ms` : ''}
+                    </span>
+                  )}
                 </>
+              ) : apiConfigured && !apiError ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-teal-300">Server Configured</span>
+                  {onVerifyApi && (
+                    <button
+                      type="button"
+                      onClick={onVerifyApi}
+                      className="text-[11px] text-emerald-400 hover:text-emerald-300 underline"
+                    >
+                      Verify
+                    </button>
+                  )}
+                </div>
               ) : (
-                <>
-                  <AlertCircle className="w-4 h-4 text-amber-400" />
-                  <span className="text-amber-300">API Key Needed</span>
-                </>
+                <div className="flex items-start gap-1.5 text-amber-300">
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span className="leading-snug">{apiError || 'Server Configuration Required'}</span>
+                </div>
               )}
             </div>
           </div>

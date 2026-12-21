@@ -59,7 +59,7 @@ export const ur: TranslationDictionary = {
   stepSymptoms: "علامات کی جانچ ہو رہی ہے...",
   stepResults: "مکمل رپورٹ تیار کی جا رہی ہے...",
 
-  apiNotConfiguredWarning: "لائیو اسکیننگ چلانے کے لیے سرور پر AI سروس کنفیگر ہونا ضروری ہے۔ نمونہ رپورٹس ابھی دستیاب ہیں۔",
+  apiNotConfiguredWarning: "لائیو AI انجن سے رابطہ نہیں ہو سکا۔ براہِ کرم سرور کنفیگریشن چیک کریں اور دوبارہ کوشش کریں۔",
   cameraPermissionError: "کیمرے تک رسائی ممکن نہیں ہو سکی۔ براہِ کرم کیمرہ اجازت چیک کریں یا تصویر اپ لوڈ کریں۔",
   unsupportedFormatError: "غیر موزوں فائل فارمیٹ۔ براہِ کرم JPG، JPEG، PNG یا WEBP اپ لوڈ کریں۔",
   fileTooLargeError: "فائل کا حجم 15MB کی حد سے زیادہ ہے۔ براہِ کرم چھوٹی تصویر اپ لوڈ کریں۔",
@@ -436,7 +436,7 @@ export const sd: TranslationDictionary = {
   stepSymptoms: "نشانين جي جانچ جاري آهي...",
   stepResults: "رپورٽ تيار پئي ٿئي...",
 
-  apiNotConfiguredWarning: "لائيو اسڪين لاءِ سرور سيٽنگ گهربل آهي. نموني رپورٽون موجود آهن.",
+  apiNotConfiguredWarning: "لائيو AI انجن سان رابطو نه ٿي سگهيو. مهرباني ڪري سرور سيٽنگ چڪاسيو ۽ ٻيهر ڪوشش ڪريو.",
   cameraPermissionError: "ڪئميرا تائين رسائي نه ملي سگهي. مهرباني ڪري تصوير اپلوڊ ڪريو.",
   unsupportedFormatError: "غلط فائل فارميٽ. JPG، JPEG، PNG يا WEBP اپلوڊ ڪريو.",
   fileTooLargeError: "فائل 15MB کان وڏي آهي.",
@@ -813,7 +813,7 @@ export const ar: TranslationDictionary = {
   stepSymptoms: "جاري فحص الأعراض...",
   stepResults: "جاري إعداد التقرير...",
 
-  apiNotConfiguredWarning: "يتطلب المسح المباشر تهيئة الخادم. تقارير العينات متاحة حالياً.",
+  apiNotConfiguredWarning: "تعذر الاتصال بمحرك الذكاء الاصطناعي المباشر حالياً. يرجى التحقق من إعدادات الخادم والمحاولة مجدداً.",
   cameraPermissionError: "تعذر الوصول إلى الكاميرا. يرجى التحقق من الأذونات أو رفع صورة.",
   unsupportedFormatError: "صيغة ملف غير مدعومة. يرجى رفع JPG أو JPEG أو PNG أو WEBP.",
   fileTooLargeError: "يتجاوز حجم الملف 15MB.",
