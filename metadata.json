@@ -1,0 +1,6 @@
+{
+  "name": "PLANT SCANNER AI",
+  "description": "AI-Powered Plant Intelligence - Scan plants, crops, fruits, and vegetables to analyze health, freshness, diseases, and nutrition.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
