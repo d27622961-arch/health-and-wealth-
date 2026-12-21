@@ -39,6 +39,14 @@ interface UserSettingsViewProps {
   apiLatencyMs?: number;
   apiModel?: string;
   onVerifyApi?: () => void;
+  apiStatusLabels?: {
+    checking: string;
+    recheck: string;
+    verifiedConnected: string;
+    serverConfigured: string;
+    verify: string;
+    configRequired: string;
+  };
   onClearHistory: () => void;
   onClearGarden: () => void;
   onResetSettings: () => void;
@@ -67,6 +75,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
   apiLatencyMs,
   apiModel,
   onVerifyApi,
+  apiStatusLabels,
   onClearHistory,
   onClearGarden,
   onResetSettings,
@@ -284,7 +293,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
             className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs font-bold text-slate-200 border border-slate-700 transition inline-flex items-center gap-1.5"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${apiVerifying ? 'animate-spin' : ''}`} />
-            <span>{apiVerifying ? 'Checking...' : 'Re-check'}</span>
+            <span>{apiVerifying ? (apiStatusLabels?.checking || 'Checking...') : (apiStatusLabels?.recheck || 'Re-check')}</span>
           </button>
         </div>
 
@@ -334,13 +343,13 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
               {apiVerifying ? (
                 <div className="flex items-center gap-1.5 text-cyan-300">
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Checking...</span>
+                  <span>{apiStatusLabels?.checking || 'Checking...'}</span>
                 </div>
               ) : apiConnected ? (
                 <>
                   <div className="flex items-center gap-1.5 text-emerald-300">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>Connected &amp; Verified</span>
+                    <span>{apiStatusLabels?.verifiedConnected || 'Connected & Verified'}</span>
                   </div>
                   {(apiModel || typeof apiLatencyMs === 'number') && (
                     <span className="text-[11px] font-medium text-slate-400">
@@ -350,21 +359,21 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({
                 </>
               ) : apiConfigured && !apiError ? (
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-teal-300">Server Configured</span>
+                  <span className="text-teal-300">{apiStatusLabels?.serverConfigured || 'Server Configured'}</span>
                   {onVerifyApi && (
                     <button
                       type="button"
                       onClick={onVerifyApi}
                       className="text-[11px] text-emerald-400 hover:text-emerald-300 underline"
                     >
-                      Verify
+                      {apiStatusLabels?.verify || 'Verify'}
                     </button>
                   )}
                 </div>
               ) : (
                 <div className="flex items-start gap-1.5 text-amber-300">
                   <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  <span className="leading-snug">{apiError || 'Server Configuration Required'}</span>
+                  <span className="leading-snug">{apiError || apiStatusLabels?.configRequired || 'Server Configuration Required'}</span>
                 </div>
               )}
             </div>

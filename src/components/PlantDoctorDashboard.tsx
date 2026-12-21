@@ -254,12 +254,12 @@ export const PlantDoctorDashboard: React.FC<PlantDoctorDashboardProps> = ({
   const ni = analysis.nutritionalInformation || {
     isEdible: ub.edibility?.isEdible ?? false,
     disclaimer: 'Nutritional estimations based on standard database values.',
-    calories: analysis.nutritionPer100g?.calories || '0 kcal',
-    protein: analysis.nutritionPer100g?.protein || '0 g',
-    carbohydrates: analysis.nutritionPer100g?.carbs || '0 g',
-    dietaryFiber: analysis.nutritionPer100g?.fiber || '0 g',
-    naturalSugars: analysis.nutritionPer100g?.naturalSugars || '0 g',
-    fat: analysis.nutritionPer100g?.fat || '0 g',
+    calories: analysis.nutritionPer100g?.calories || '',
+    protein: analysis.nutritionPer100g?.protein || '',
+    carbohydrates: analysis.nutritionPer100g?.carbs || '',
+    dietaryFiber: analysis.nutritionPer100g?.fiber || '',
+    naturalSugars: analysis.nutritionPer100g?.naturalSugars || '',
+    fat: analysis.nutritionPer100g?.fat || '',
     vitamins: analysis.nutritionPer100g?.vitamins || [],
     minerals: analysis.nutritionPer100g?.minerals || [],
     nutritionalBenefits: analysis.healthBenefits || []

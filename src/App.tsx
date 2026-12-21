@@ -51,7 +51,100 @@ const UserSettingsView = lazy(() =>
 const LANG_STORAGE_KEY = 'plant_scanner_lang';
 const SETTINGS_STORAGE_KEY = 'plant_scanner_settings';
 
-const MAX_UPLOAD_DIMENSION = 1600;
+const MAX_UPLOAD_DIMENSION = 1280;
+const MAX_COMPRESSED_DATA_URL_LEN = 3_200_000; // Stays safely under Vercel's 4.5MB serverless request body limit
+
+const API_STATUS_LABELS: Record<string, {
+  checking: string;
+  retryConnection: string;
+  recheck: string;
+  verify: string;
+  verifyLiveAi: string;
+  verifyingLiveAi: string;
+  verifiedConnected: string;
+  serverReady: string;
+  serverConfigured: string;
+  configRequired: string;
+  serverKeyMissing: string;
+  backendUnreachable: string;
+  timedOut: string;
+}> = {
+  English: {
+    checking: 'Checking...',
+    retryConnection: 'Retry Connection',
+    recheck: 'Re-check',
+    verify: 'Verify',
+    verifyLiveAi: 'Verify Live AI',
+    verifyingLiveAi: 'Verifying live AI...',
+    verifiedConnected: 'Verified Connected',
+    serverReady: 'Server Ready',
+    serverConfigured: 'Server Configured',
+    configRequired: 'Server Configuration Required',
+    serverKeyMissing: 'Server AI configuration is missing. Please configure GEMINI_API_KEY on the server.',
+    backendUnreachable: 'Unable to reach the backend AI server. Please check deployment routing and retry.',
+    timedOut: 'Connection check timed out. Please retry.',
+  },
+  Urdu: {
+    checking: 'جانچ جاری ہے...',
+    retryConnection: 'دوبارہ رابطہ کریں',
+    recheck: 'دوبارہ جانچیں',
+    verify: 'تصدیق کریں',
+    verifyLiveAi: 'لائیو اے آئی کی تصدیق کریں',
+    verifyingLiveAi: 'لائیو اے آئی کی تصدیق جاری ہے...',
+    verifiedConnected: 'تصدیق شدہ اور منسلک',
+    serverReady: 'سرور تیار ہے',
+    serverConfigured: 'سرور ترتیب شدہ ہے',
+    configRequired: 'سرور کنفیگریشن درکار ہے',
+    serverKeyMissing: 'سرور پر مصنوعی ذہانت کی ترتیب موجود نہیں ہے۔ براہِ کرم سرور ماحول میں کلید شامل کریں۔',
+    backendUnreachable: 'بیک اینڈ سرور سے رابطہ نہیں ہو سکا۔ براہِ کرم تعیناتی چیک کریں اور دوبارہ کوشش کریں۔',
+    timedOut: 'رابطے کی جانچ کا وقت ختم ہو گیا۔ براہِ کرم دوبارہ کوشش کریں۔',
+  },
+  Sindhi: {
+    checking: 'جاچ جاري آهي...',
+    retryConnection: 'ٻيهر رابطو ڪريو',
+    recheck: 'ٻيهر چڪاسيو',
+    verify: 'تصديق ڪريو',
+    verifyLiveAi: 'لائيو اي آءِ جي تصديق ڪريو',
+    verifyingLiveAi: 'لائيو اي آءِ جي تصديق جاري آهي...',
+    verifiedConnected: 'تصديق ٿيل ۽ ڳنڍيل',
+    serverReady: 'سرور تيار آهي',
+    serverConfigured: 'سرور ترتيب ڏنل آهي',
+    configRequired: 'سرور سيٽنگ گهربل آهي',
+    serverKeyMissing: 'سرور تي اي آءِ سيٽنگ موجود ناهي. مهرباني ڪري سرور ماحول ۾ چاٻي شامل ڪريو.',
+    backendUnreachable: 'سرور سان رابطو نه ٿي سگهيو. مهرباني ڪري ٻيهر ڪوشش ڪريو.',
+    timedOut: 'رابطي جي جانچ جو وقت ختم ٿي ويو. مهرباني ڪري ٻيهر ڪوشش ڪريو.',
+  },
+  Arabic: {
+    checking: 'جارٍ الفحص...',
+    retryConnection: 'إعادة المحاولة',
+    recheck: 'إعادة الفحص',
+    verify: 'تحقق',
+    verifyLiveAi: 'التحقق من الذكاء الاصطناعي المباشر',
+    verifyingLiveAi: 'جارٍ التحقق من الاتصال المباشر...',
+    verifiedConnected: 'متصل ومؤكد',
+    serverReady: 'الخادم جاهز',
+    serverConfigured: 'تم إعداد الخادم',
+    configRequired: 'مطلوب إعداد الخادم',
+    serverKeyMissing: 'إعداد الذكاء الاصطناعي مفقود على الخادم. يرجى ضبط متغير البيئة GEMINI_API_KEY على الخادم.',
+    backendUnreachable: 'تعذر الوصول إلى خادم الذكاء الاصطناعي. يرجى التحقق والمحاولة مجدداً.',
+    timedOut: 'انتهت مهلة فحص الاتصال. يرجى المحاولة مرة أخرى.',
+  },
+  Hindi: {
+    checking: 'जाँच हो रही है...',
+    retryConnection: 'पुनः कनेक्ट करें',
+    recheck: 'पुनः जाँचें',
+    verify: 'सत्यापित करें',
+    verifyLiveAi: 'लाइव एआई सत्यापित करें',
+    verifyingLiveAi: 'लाइव एआई की जाँच हो रही है...',
+    verifiedConnected: 'सत्यापित और कनेक्टेड',
+    serverReady: 'सर्वर तैयार है',
+    serverConfigured: 'सर्वर कॉन्फ़िगर है',
+    configRequired: 'सर्वर कॉन्फ़िगरेशन आवश्यक',
+    serverKeyMissing: 'सर्वर पर एआई कॉन्फ़िगरेशन अनुपस्थित है। कृपया सर्वर एनवायरनमेंट में GEMINI_API_KEY सेट करें।',
+    backendUnreachable: 'बैकएंड सर्वर से संपर्क नहीं हो सका। कृपया पुनः प्रयास करें।',
+    timedOut: 'कनेक्शन जाँच का समय समाप्त हो गया। कृपया पुनः प्रयास करें।',
+  },
+};
 
 async function compressDataUrlImage(
   dataUrl: string,
@@ -66,25 +159,36 @@ async function compressDataUrlImage(
         return;
       }
       const needsResize = w > MAX_UPLOAD_DIMENSION || h > MAX_UPLOAD_DIMENSION;
-      if (!needsResize && dataUrl.length < 1_800_000) {
+      if (!needsResize && dataUrl.length < 1_400_000) {
         resolve({ dataUrl, mimeType });
         return;
       }
-      const scale = Math.min(1, MAX_UPLOAD_DIMENSION / Math.max(w, h));
-      const targetW = Math.max(1, Math.round(w * scale));
-      const targetH = Math.max(1, Math.round(h * scale));
+      const outputMime = mimeType === 'image/webp' ? 'image/webp' : 'image/jpeg';
       const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         resolve({ dataUrl, mimeType });
         return;
       }
-      ctx.drawImage(img, 0, 0, targetW, targetH);
-      const outputMime = mimeType === 'image/webp' ? 'image/webp' : 'image/jpeg';
-      const compressed = canvas.toDataURL(outputMime, 0.86);
-      resolve({ dataUrl: compressed, mimeType: outputMime });
+
+      const attempts: Array<{ maxDim: number; quality: number }> = [
+        { maxDim: MAX_UPLOAD_DIMENSION, quality: 0.84 },
+        { maxDim: 1120, quality: 0.74 },
+        { maxDim: 960, quality: 0.62 },
+      ];
+      let latest = dataUrl;
+      for (const attempt of attempts) {
+        const scale = Math.min(1, attempt.maxDim / Math.max(w, h));
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        latest = canvas.toDataURL(outputMime, attempt.quality);
+        if (latest.length <= MAX_COMPRESSED_DATA_URL_LEN) {
+          break;
+        }
+      }
+      resolve({ dataUrl: latest, mimeType: outputMime });
     };
     img.onerror = () => resolve({ dataUrl, mimeType });
     img.src = dataUrl;
@@ -138,6 +242,7 @@ export default function App() {
   }, [userSettings]);
 
   const t: TranslationDictionary = TRANSLATIONS[selectedLang] || TRANSLATIONS['English'];
+  const statusLabels = API_STATUS_LABELS[selectedLang] || API_STATUS_LABELS['English'];
   const currentLangObj = LANGUAGES.find(l => l.code === selectedLang) || LANGUAGES[0];
   const isRtl = currentLangObj.rtl;
 
@@ -238,20 +343,20 @@ export default function App() {
   const [expandedKnowledgeId, setExpandedKnowledgeId] = useState<number | null>(null);
   const isAnalyzingRef = useRef<boolean>(false);
 
-  // Safely parse JSON from backend /api/* responses (handles proxy HTML error pages cleanly)
+  // Safely parse JSON from backend /api/* responses (handles proxy/static HTML error pages cleanly)
   const parseApiJson = async (res: Response): Promise<Record<string, any>> => {
     const contentType = res.headers.get('content-type') || '';
     const rawText = await res.text();
     if (!contentType.includes('application/json')) {
       if (!res.ok) {
-        throw new Error(`Server returned HTTP ${res.status}. Please check the backend connection and try again.`);
+        throw new Error(`${statusLabels.backendUnreachable} (HTTP ${res.status})`);
       }
-      throw new Error('Unexpected non-JSON response from server. Please verify the backend service is running.');
+      throw new Error(statusLabels.backendUnreachable);
     }
     try {
       return rawText ? JSON.parse(rawText) : {};
     } catch {
-      throw new Error('Could not parse the server response. Please try again.');
+      throw new Error(statusLabels.backendUnreachable);
     }
   };
 
@@ -275,14 +380,13 @@ export default function App() {
       const data = await parseApiJson(res);
       const configured = Boolean(data?.apiConfigured);
       const connected = Boolean(data?.aiConnected);
-      const errorMsg =
-        typeof data?.error === 'string' && data.error.trim()
-          ? data.error.trim()
-          : !configured
-          ? 'Server AI configuration is missing. Please configure GEMINI_API_KEY on the server.'
-          : verify && !connected
-          ? 'Could not reach the live Gemini AI service right now. Please retry.'
-          : null;
+      const errorMsg = !configured
+        ? (data?.code === 'API_KEY_MISSING' ? statusLabels.serverKeyMissing : (data?.error || statusLabels.serverKeyMissing))
+        : typeof data?.error === 'string' && data.error.trim()
+        ? data.error.trim()
+        : verify && !connected
+        ? t.apiNotConfiguredWarning
+        : null;
 
       setApiStatus({
         checked: true,
@@ -303,10 +407,10 @@ export default function App() {
       }
       const isAbort = err instanceof DOMException && err.name === 'AbortError';
       const message = isAbort
-        ? 'Connection check timed out. Please retry.'
+        ? statusLabels.timedOut
         : err instanceof Error
         ? err.message
-        : 'Unable to reach the backend AI server.';
+        : statusLabels.backendUnreachable;
       setApiStatus(prev => ({
         ...prev,
         checked: true,
@@ -1499,7 +1603,7 @@ export default function App() {
                           className="px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 text-amber-100 font-bold border border-amber-400/40 transition inline-flex items-center justify-center gap-1.5 shrink-0"
                         >
                           <RefreshCw className={`w-3.5 h-3.5 ${apiStatus.verifying ? 'animate-spin' : ''}`} />
-                          <span>{apiStatus.verifying ? 'Checking...' : 'Retry Connection'}</span>
+                          <span>{apiStatus.verifying ? statusLabels.checking : statusLabels.retryConnection}</span>
                         </button>
                       </div>
                     )}
@@ -1688,7 +1792,7 @@ export default function App() {
                       className="px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 text-amber-100 font-bold border border-amber-400/40 transition inline-flex items-center justify-center gap-1.5 shrink-0"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${apiStatus.verifying ? 'animate-spin' : ''}`} />
-                      <span>{apiStatus.verifying ? 'Checking...' : 'Retry Connection'}</span>
+                      <span>{apiStatus.verifying ? statusLabels.checking : statusLabels.retryConnection}</span>
                     </button>
                   </div>
                 )}
@@ -2043,6 +2147,14 @@ export default function App() {
               apiLatencyMs={apiStatus.latencyMs}
               apiModel={apiStatus.model}
               onVerifyApi={() => void checkApiHealth(true)}
+              apiStatusLabels={{
+                checking: statusLabels.checking,
+                recheck: statusLabels.recheck,
+                verifiedConnected: statusLabels.verifiedConnected,
+                serverConfigured: statusLabels.serverConfigured,
+                verify: statusLabels.verify,
+                configRequired: statusLabels.configRequired,
+              }}
               onClearHistory={() => {
                 setScanHistory([]);
                 showToast('Scan history cleared.');
@@ -2096,13 +2208,13 @@ export default function App() {
                 {apiStatus.verifying ? (
                   <span className="text-sm font-bold text-cyan-300 flex items-center space-x-2">
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Verifying live AI...</span>
+                    <span>{statusLabels.verifyingLiveAi}</span>
                   </span>
                 ) : apiStatus.connected ? (
                   <div className="space-y-1">
                     <span className="text-base font-bold text-emerald-400 flex items-center space-x-2">
                       <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse" />
-                      <span>Verified Connected</span>
+                      <span>{statusLabels.verifiedConnected}</span>
                     </span>
                     {typeof apiStatus.latencyMs === 'number' && (
                       <span className="text-[11px] text-slate-400 block">
@@ -2113,7 +2225,7 @@ export default function App() {
                 ) : apiStatus.configured && !apiStatus.error ? (
                   <span className="text-base font-bold text-teal-300 flex items-center space-x-2">
                     <span className="w-3 h-3 rounded-full bg-teal-400" />
-                    <span>Server Ready</span>
+                    <span>{statusLabels.serverReady}</span>
                   </span>
                 ) : (
                   <span className="text-xs font-bold text-amber-400 flex items-start space-x-2">
@@ -2128,7 +2240,7 @@ export default function App() {
                   className="mt-1 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[11px] font-bold text-slate-200 border border-slate-700 transition inline-flex items-center gap-1.5"
                 >
                   <RefreshCw className={`w-3 h-3 text-emerald-400 ${apiStatus.verifying ? 'animate-spin' : ''}`} />
-                  <span>Verify Live AI</span>
+                  <span>{statusLabels.verifyLiveAi}</span>
                 </button>
               </div>
             </div>
